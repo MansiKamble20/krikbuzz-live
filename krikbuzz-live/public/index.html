@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Krikbuzz Live</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <h1>Krikbuzz Live</h1>
+    <span id="conn" class="pill" role="status" aria-live="polite">connecting…</span>
+    <div id="userbar" hidden>
+      <span id="who"></span>
+      <button id="logout" type="button" class="link">Log out</button>
+    </div>
+  </header>
+
+  <div id="alerts" class="alert" role="alert" hidden></div>
+
+  <main id="main">
+    <section id="auth" class="card" aria-labelledby="auth-h" hidden>
+      <h2 id="auth-h">Log in to predict and chat</h2>
+      <form id="auth-form">
+        <div class="row" id="name-row" hidden>
+          <label for="name">Name</label>
+          <input id="name" autocomplete="name" maxlength="60">
+        </div>
+        <div class="row">
+          <label for="email">Email</label>
+          <input id="email" type="email" autocomplete="email" required>
+        </div>
+        <div class="row">
+          <label for="password">Password (8+ characters)</label>
+          <input id="password" type="password" autocomplete="current-password" minlength="8" required>
+        </div>
+        <button type="submit" id="auth-submit">Log in</button>
+        <button type="button" id="auth-toggle" class="link">Create an account instead</button>
+      </form>
+    </section>
+
+    <section class="card wide" aria-labelledby="score-h">
+      <h2 id="score-h">Scoreboard</h2>
+      <p id="innings-label" class="meta">Loading match…</p>
+      <p id="runs" class="runs" aria-live="polite">–</p>
+      <p class="meta"><span id="overs"></span> · RR <span id="rr"></span> · this over <span id="thisover"></span> runs</p>
+      <div class="tables">
+        <table>
+          <caption>Batting (* not out)</caption>
+          <thead><tr><th scope="col">Batter</th><th scope="col" class="num">R (B)</th></tr></thead>
+          <tbody id="bat"></tbody>
+        </table>
+        <table>
+          <caption>Bowling</caption>
+          <thead><tr><th scope="col">Bowler</th><th scope="col" class="num">O-R-W</th></tr></thead>
+          <tbody id="bowl"></tbody>
+        </table>
+      </div>
+      <div id="highlights" class="highlights" hidden></div>
+    </section>
+
+    <section class="card" aria-labelledby="pred-h">
+      <h2 id="pred-h">Predict the next over</h2>
+      <p id="pred-status" class="meta" role="status"></p>
+      <form id="pred-form" hidden>
+        <fieldset>
+          <legend>Runs in the over</legend>
+          <label class="opt"><input type="radio" name="bucket" value="0-5"> 0–5</label>
+          <label class="opt"><input type="radio" name="bucket" value="6-10"> 6–10</label>
+          <label class="opt"><input type="radio" name="bucket" value="11+"> 11+</label>
+        </fieldset>
+        <button type="submit" id="pred-submit">Lock in prediction</button>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="lb-h">
+      <h2 id="lb-h">Leaderboard</h2>
+      <ol id="lb"></ol>
+    </section>
+
+    <section class="card wide" aria-labelledby="feed-h">
+      <h2 id="feed-h">Ball by ball</h2>
+      <ol id="feed" class="feed" aria-live="polite" aria-relevant="additions"></ol>
+    </section>
+
+    <section class="card" aria-labelledby="chat-h">
+      <h2 id="chat-h">Fan chat</h2>
+      <ol id="chat" class="chat"></ol>
+      <form id="chat-form" class="inline">
+        <label for="chat-text" class="sr-only">Message</label>
+        <input id="chat-text" maxlength="280" placeholder="Say something about the match" autocomplete="off">
+        <button type="submit">Send</button>
+      </form>
+      <p id="chat-err" class="err" role="alert"></p>
+    </section>
+
+    <section class="card" aria-labelledby="ask-h">
+      <h2 id="ask-h">Ask the match</h2>
+      <form id="ask-form" class="inline">
+        <label for="question" class="sr-only">Question</label>
+        <input id="question" maxlength="280" placeholder="Who is the top scorer?" autocomplete="off">
+        <button type="submit">Ask</button>
+      </form>
+      <p id="answer" class="answer" aria-live="polite"></p>
+    </section>
+
+    <section class="card" id="admin" aria-labelledby="admin-h" hidden>
+      <h2 id="admin-h">Admin</h2>
+      <button id="sim" type="button">Simulate 10 balls</button>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
