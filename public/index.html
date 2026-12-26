@@ -2,8 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1020">
+  <meta name="description" content="Live cricket match centre with predictions, fan chat and an AI assistant.">
   <title>Krikbuzz Live</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -17,6 +21,7 @@
     </div>
   </header>
 
+  <div id="offline" class="banner" role="status" hidden>You are offline. Showing the last saved scorecard.</div>
   <div id="alerts" class="alert" role="alert" hidden></div>
 
   <main id="main">
@@ -84,6 +89,12 @@
       <ol id="feed" class="feed" aria-live="polite" aria-relevant="additions"></ol>
     </section>
 
+    <section class="card" aria-labelledby="push-h">
+      <h2 id="push-h">Wicket alerts</h2>
+      <p id="push-status" class="meta" role="status">Get a notification the moment a wicket falls. Log in first.</p>
+      <button type="button" id="push-toggle" aria-pressed="false">Turn on wicket alerts</button>
+    </section>
+
     <section class="card" aria-labelledby="chat-h">
       <h2 id="chat-h">Fan chat</h2>
       <ol id="chat" class="chat"></ol>
@@ -100,8 +111,10 @@
       <form id="ask-form" class="inline">
         <label for="question" class="sr-only">Question</label>
         <input id="question" maxlength="280" placeholder="Who is the top scorer?" autocomplete="off">
+        <button type="button" id="mic" aria-pressed="false" aria-label="Ask by voice" hidden>Speak</button>
         <button type="submit">Ask</button>
       </form>
+      <label class="opt" id="speak-wrap" hidden><input type="checkbox" id="speak-answers"> Read answers aloud</label>
       <p id="answer" class="answer" aria-live="polite"></p>
     </section>
 

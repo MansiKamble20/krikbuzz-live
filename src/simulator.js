@@ -28,8 +28,31 @@ function pickOutcome(rng) {
   return OUTCOMES[0];
 }
 
-// Drives the always-live "demo" match. It produces one delivery per interval and loops forever,
-// starting a new innings whenever one ends (10 wickets or 120 legal balls).
+function newInnings(innings) {
+  return { innings, over: 1, legal: 0, legalInOver: 0, wickets: 0, striker: 0, nonStriker: 1, nextBatter: 2 };
+}
+
+// Applies one ball to the innings state. Playing and restoring share this function, so a new
+// instance that takes over rebuilds the same state from the database.
+function advance(s, b) {
+  if (b.legal) { s.legal++; s.legalInOver++; }
+  if (b.wicket) {
+    s.wickets++;
+    s.striker = Math.min(s.nextBatter++, BATTERS.length - 1);
+  } else if (!b.extraType && b.runs % 2 === 1) {
+    [s.striker, s.nonStriker] = [s.nonStriker, s.striker];
+  }
+  if (b.legal && s.legalInOver === 6) {
+    s.over++;
+    s.legalInOver = 0;
+    [s.striker, s.nonStriker] = [s.nonStriker, s.striker];
+  }
+}
+
+const inningsOver = (s) => s.wickets >= WICKETS || s.legal >= LEGAL_BALLS;
+
+// Drives the always-live demo match: one delivery per interval, looping forever. A new innings
+// starts after 10 wickets or 120 legal balls.
 class Simulator {
   constructor({ engine, store, matchId = 'demo', rng = Math.random, intervalMs = 3000 }) {
     this.engine = engine;
@@ -59,21 +82,23 @@ class Simulator {
     return ball;
   }
 
-  newInnings(innings) {
-    return { innings, over: 1, legal: 0, legalInOver: 0, wickets: 0, striker: 0, nonStriker: 1, nextBatter: 2 };
+  restore() {
+    const innings = this.store.maxInnings(this.matchId);
+    if (!innings) return newInnings(1);
+    const s = newInnings(innings);
+    for (const b of this.store.inningsBalls(this.matchId, innings)) advance(s, b);
+    return inningsOver(s) ? newInnings(innings + 1) : s;
   }
 
   step() {
-    if (!this.state) this.state = this.newInnings(this.store.maxInnings(this.matchId) + 1);
+    if (!this.state) this.state = this.restore();
     const s = this.state;
     const o = pickOutcome(this.rng);
     const legal = o.kind !== 'wide' && o.kind !== 'noball';
-    if (legal) { s.legal++; s.legalInOver++; }
-
     const input = {
       innings: s.innings,
       over: s.over,
-      ballInOver: s.legalInOver,
+      ballInOver: legal ? s.legalInOver + 1 : s.legalInOver,
       legal,
       batter: BATTERS[s.striker],
       bowler: BOWLERS[(s.over - 1) % BOWLERS.length],
@@ -83,10 +108,8 @@ class Simulator {
       wicket: false,
       wicketType: null,
     };
-
     if (o.kind === 'run') {
       input.runs = o.runs;
-      if (o.runs % 2 === 1) [s.striker, s.nonStriker] = [s.nonStriker, s.striker];
     } else if (!legal) {
       input.extras = 1;
       input.extraType = o.kind;
@@ -94,21 +117,9 @@ class Simulator {
       input.wicket = true;
       input.wicketType = WICKET_TYPES[Math.floor(this.rng() * WICKET_TYPES.length)];
     }
-
     const ball = this.engine.recordBall(this.matchId, input);
-
-    if (input.wicket) {
-      s.wickets++;
-      s.striker = Math.min(s.nextBatter++, BATTERS.length - 1);
-    }
-    if (legal && s.legalInOver === 6) {
-      s.over++;
-      s.legalInOver = 0;
-      [s.striker, s.nonStriker] = [s.nonStriker, s.striker];
-    }
-    if (s.wickets >= WICKETS || s.legal >= LEGAL_BALLS) {
-      this.state = this.newInnings(s.innings + 1);
-    }
+    advance(s, { legal, runs: input.runs, extraType: input.extraType, wicket: input.wicket });
+    if (inningsOver(s)) this.state = newInnings(s.innings + 1);
     return ball;
   }
 }

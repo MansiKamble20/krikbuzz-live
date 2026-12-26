@@ -1,17 +1,20 @@
 {
   "name": "krikbuzz-live",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --env-file=.env src/server.js",
-    "test": "node --test"
+    "test": "node --test test/*.test.js",
+    "load": "node test/load.js http://localhost:3000 50 60"
   },
-  "engines": { "node": ">=18.17" },
+  "engines": { "node": ">=20" },
   "dependencies": {
     "better-sqlite3": "^11.7.0",
     "express": "^4.21.2",
+    "ioredis": "^5.4.1",
+    "web-push": "^3.6.7",
     "ws": "^8.18.0"
   }
 }

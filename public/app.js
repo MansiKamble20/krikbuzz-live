@@ -1,6 +1,7 @@
 (() => {
   'use strict';
   const MATCH = 'demo';
+  const CACHE_KEY = 'kb_board_cache';
   const $ = (id) => document.getElementById(id);
   const state = {
     token: localStorage.getItem('kb_token'),
@@ -12,8 +13,10 @@
     retry: 0,
     lastOver: null,
     openPrediction: null,
+    resync: false,
   };
 
+  // ---- helpers ----
   function alertMsg(msg) {
     const a = $('alerts');
     a.textContent = msg;
@@ -26,6 +29,10 @@
     const p = $('conn');
     p.textContent = text;
     p.classList.toggle('live', !!live);
+  }
+
+  function setOfflineBanner() {
+    $('offline').hidden = navigator.onLine !== false;
   }
 
   async function api(path, { method = 'GET', body } = {}) {
@@ -69,6 +76,7 @@
     renderUser();
     loadPredictions();
     loadLeaderboard();
+    refreshPushStatus();
   }
 
   $('auth-toggle').addEventListener('click', () => {
@@ -99,9 +107,12 @@
     }
   });
 
-  $('logout').addEventListener('click', () => setSession(null, null));
+  $('logout').addEventListener('click', async () => {
+    try { if (state.token) await api('/api/auth/logout', { method: 'POST' }); } catch { /* token is dropped below anyway */ }
+    setSession(null, null);
+  });
 
-  // ---- scoreboard ----
+  // ---- scoreboard (with a saved copy for offline use) ----
   const cell = (text, num) => {
     const td = document.createElement('td');
     td.textContent = text;
@@ -118,7 +129,7 @@
     }));
   }
 
-  function renderBoard(b) {
+  function renderBoard(b, { save = true } = {}) {
     $('innings-label').textContent = `Innings ${b.innings} · ${b.complete ? 'complete' : 'live'}`;
     $('runs').textContent = `${b.runs}/${b.wickets}`;
     $('overs').textContent = `${b.overs} overs`;
@@ -126,10 +137,15 @@
     $('thisover').textContent = String(b.thisOverRuns);
     fillRows($('bat'), b.batters, (x) => [x.name + (x.out ? '' : ' *'), `${x.runs} (${x.balls})`]);
     fillRows($('bowl'), b.bowlers, (x) => [x.name, `${x.overs}-${x.runs}-${x.wickets}`]);
+    if (save) localStorage.setItem(CACHE_KEY, JSON.stringify({ board: b, at: Date.now() }));
     if (state.lastOver !== b.currentOver) {
       state.lastOver = b.currentOver;
       loadPredictions();
     }
+  }
+
+  function readCache() {
+    try { return JSON.parse(localStorage.getItem(CACHE_KEY)); } catch { return null; }
   }
 
   async function loadBoard() {
@@ -138,16 +154,22 @@
       if (scoreboard) renderBoard(scoreboard);
       else $('innings-label').textContent = 'No balls yet. The innings starts shortly.';
     } catch (err) {
-      alertMsg(err.message);
+      const cached = readCache();
+      if (cached) {
+        renderBoard(cached.board, { save: false });
+        $('innings-label').textContent += ` (saved ${new Date(cached.at).toLocaleTimeString()})`;
+      } else {
+        alertMsg(err.message);
+      }
     }
   }
 
-  function showInningsEnd(m) {
+  function showHighlights(title, lines) {
     const box = $('highlights');
     const h = document.createElement('h3');
-    h.textContent = `Innings ${m.innings} summary: ${m.runs}/${m.wickets} in ${m.overs} overs`;
+    h.textContent = title;
     const ul = document.createElement('ul');
-    for (const line of m.highlights) {
+    for (const line of lines) {
       const li = document.createElement('li');
       li.textContent = line;
       ul.append(li);
@@ -185,6 +207,14 @@
     const feed = $('feed');
     feed.prepend(li);
     while (feed.children.length > 60) feed.lastElementChild.remove();
+  }
+
+  // Balls must arrive in order with no gaps. On a gap the socket is closed and reopened with
+  // since=lastSeq, so the server replays the missing balls before anything live.
+  function ingest(m, ws) {
+    const expected = state.lastSeq + 1;
+    if (m.seq === expected) addBall(m);
+    else if (m.seq > expected && ws) { state.resync = true; ws.close(); }
   }
 
   function setCommentary(seq, text) {
@@ -258,11 +288,13 @@
   function addChat(m) {
     if (state.seenChat.has(m.id)) return;
     state.seenChat.add(m.id);
+    const list = $('chat');
+    const empty = list.querySelector('[data-empty]');
+    if (empty) empty.remove();
     const li = document.createElement('li');
     const who = document.createElement('strong');
     who.textContent = `${m.name}: `;
     li.append(who, document.createTextNode(m.text));
-    const list = $('chat');
     list.append(li);
     list.scrollTop = list.scrollHeight;
   }
@@ -273,6 +305,7 @@
       $('chat').replaceChildren();
       if (!messages.length) {
         const li = document.createElement('li');
+        li.dataset.empty = '1';
         li.textContent = 'No messages yet. Say hello.';
         $('chat').append(li);
       }
@@ -301,19 +334,53 @@
     }
   });
 
-  // ---- ask the match ----
-  $('ask-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const question = $('question').value.trim();
-    if (!question) return;
+  // ---- ask the match (typed or spoken) ----
+  async function ask(question) {
     $('answer').textContent = 'Thinking…';
     try {
       const { answer } = await api(`/api/matches/${MATCH}/ask`, { method: 'POST', body: { question } });
       $('answer').textContent = answer;
+      if ($('speak-answers').checked && 'speechSynthesis' in window) {
+        const u = new SpeechSynthesisUtterance(answer);
+        u.lang = 'en-IN';
+        speechSynthesis.speak(u);
+      }
     } catch (err) {
       $('answer').textContent = err.message;
     }
+  }
+
+  $('ask-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const question = $('question').value.trim();
+    if (question) ask(question);
   });
+
+  // Voice input uses the browser's speech recognition where available. The button stays hidden otherwise.
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (SR) {
+    $('mic').hidden = false;
+    $('speak-wrap').hidden = !('speechSynthesis' in window);
+    $('mic').addEventListener('click', () => {
+      const rec = new SR();
+      rec.lang = 'en-IN';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      $('mic').setAttribute('aria-pressed', 'true');
+      $('mic').textContent = 'Listening…';
+      rec.onresult = (ev) => {
+        const text = ev.results[0][0].transcript;
+        $('question').value = text;
+        ask(text);
+      };
+      rec.onerror = (ev) => alertMsg(`Voice input failed: ${ev.error}`);
+      rec.onend = () => {
+        $('mic').setAttribute('aria-pressed', 'false');
+        $('mic').textContent = 'Speak';
+      };
+      rec.start();
+    });
+  }
 
   $('sim').addEventListener('click', async () => {
     try {
@@ -323,13 +390,66 @@
     }
   });
 
-  // ---- live socket: resumes from lastSeq and backs off on failure ----
-  function route(m) {
+  // ---- wicket alerts (Web Push through the service worker) ----
+  function setPushStatus(text, on) {
+    $('push-status').textContent = text;
+    $('push-toggle').setAttribute('aria-pressed', String(!!on));
+    $('push-toggle').textContent = on ? 'Turn off wicket alerts' : 'Turn on wicket alerts';
+  }
+
+  function urlBase64ToUint8Array(b64) {
+    const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+    const raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  }
+
+  async function refreshPushStatus() {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      $('push-toggle').disabled = true;
+      return setPushStatus('Wicket alerts need a browser with push support.', false);
+    }
+    if (!state.user) return setPushStatus('Log in first to get wicket alerts.', false);
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    setPushStatus(sub ? 'Wicket alerts are on for this device.' : 'Get a notification the moment a wicket falls.', !!sub);
+  }
+
+  $('push-toggle').addEventListener('click', async () => {
+    try {
+      if (!state.user) return setPushStatus('Log in first to get wicket alerts.', false);
+      const reg = await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+      if (existing) {
+        await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: existing.endpoint } });
+        await existing.unsubscribe();
+        return setPushStatus('Wicket alerts are off.', false);
+      }
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') return setPushStatus('Notifications were blocked in this browser.', false);
+      const { publicKey } = await api('/api/push/key');
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      });
+      const json = sub.toJSON();
+      await api('/api/push/subscribe', {
+        method: 'POST',
+        body: { endpoint: json.endpoint, keys: json.keys, matchId: MATCH },
+      });
+      setPushStatus('Wicket alerts are on for this device.', true);
+    } catch (err) {
+      setPushStatus(`Could not change wicket alerts: ${err.message}`, false);
+    }
+  });
+
+  // ---- live socket: resumes from lastSeq, resyncs on gaps, backs off on failure ----
+  function route(m, ws) {
     switch (m.type) {
-      case 'ball': addBall(m); break;
+      case 'ball': ingest(m, ws); break;
       case 'commentary': setCommentary(m.seq, m.commentary); break;
       case 'scoreboard': renderBoard(m); break;
-      case 'innings_end': showInningsEnd(m); break;
+      case 'innings_end': showHighlights(`Innings ${m.innings} summary: ${m.runs}/${m.wickets} in ${m.overs} overs`, m.highlights); break;
+      case 'innings_summary': showHighlights(`AI summary, innings ${m.innings}`, m.highlights); break;
       case 'scored': loadLeaderboard(); loadPredictions(); break;
       case 'chat': addChat(m); break;
       default: break;
@@ -342,9 +462,15 @@
     setConn('connecting…');
     ws.onopen = () => { state.retry = 0; setConn('live', true); };
     ws.onmessage = (ev) => {
-      try { route(JSON.parse(ev.data)); } catch (err) { console.error(err); }
+      let m;
+      try { m = JSON.parse(ev.data); } catch { return; }
+      route(m, ws);
     };
     ws.onclose = () => {
+      if (state.resync) {
+        state.resync = false;
+        return connect();
+      }
       setConn('reconnecting…');
       const wait = Math.min(15000, 500 * 2 ** state.retry) + Math.random() * 300;
       state.retry++;
@@ -353,7 +479,13 @@
   }
 
   // ---- boot ----
-  (async function init() {
+  async function init() {
+    window.addEventListener('online', setOfflineBanner);
+    window.addEventListener('offline', setOfflineBanner);
+    setOfflineBanner();
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch((err) => console.error('[sw]', err));
+    }
     renderUser();
     if (state.token) {
       try {
@@ -365,10 +497,24 @@
       }
     }
     renderUser();
+
+    // Load the recent feed first, then open the live socket from the last sequence we hold.
+    try {
+      const match = await api(`/api/matches/${MATCH}`);
+      if (match.lastSeq) {
+        const { balls } = await api(`/api/matches/${MATCH}/balls?since=${Math.max(0, match.lastSeq - 60)}`);
+        balls.forEach(addBall);
+      }
+    } catch (err) {
+      alertMsg(err.message);
+    }
     loadBoard();
     loadChat();
     loadPredictions();
     loadLeaderboard();
+    refreshPushStatus();
     connect();
-  })();
+  }
+
+  init();
 })();

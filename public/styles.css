@@ -55,3 +55,10 @@ legend { color: var(--muted); font-size: 14px; padding: 0 0 6px; }
   .tables { grid-template-columns: 1fr 1fr; }
   .runs { font-size: 56px; }
 }
+
+/* v2 additions: offline banner, voice button state, wicket alerts, checkbox size */
+.banner { margin: 0 12px; padding: 8px 12px; border-radius: 10px; background: #3a2f12; color: #ffe2a3; }
+#mic[aria-pressed="true"] { background: var(--bad); color: #fff; }
+#push-toggle[aria-pressed="true"] { background: var(--ok); color: #03281a; }
+.opt input[type="checkbox"] { width: 18px; height: 18px; }
+#speak-wrap { margin-top: 8px; }

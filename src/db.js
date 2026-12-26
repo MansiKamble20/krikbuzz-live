@@ -4,6 +4,8 @@ const path = require('path');
 const crypto = require('crypto');
 const Database = require('better-sqlite3');
 
+const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
@@ -16,7 +18,8 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id),
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS matches (
   id TEXT PRIMARY KEY,
@@ -64,6 +67,15 @@ CREATE TABLE IF NOT EXISTS chat (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_chat_match ON chat(match_id, id);
+CREATE TABLE IF NOT EXISTS push_subs (
+  endpoint TEXT PRIMARY KEY,
+  match_id TEXT NOT NULL REFERENCES matches(id),
+  user_id TEXT NOT NULL REFERENCES users(id),
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_push_match ON push_subs(match_id);
 `;
 
 function openDb(file) {
@@ -71,6 +83,10 @@ function openDb(file) {
   const db = new Database(file);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
+  db.pragma('busy_timeout = 5000');
+  // Version 1 sessions had no expiry column. Sessions are disposable, so that table is rebuilt.
+  const cols = db.prepare('PRAGMA table_info(sessions)').all();
+  if (cols.length && !cols.some((c) => c.name === 'expires_at')) db.exec('DROP TABLE sessions');
   db.exec(SCHEMA);
   return db;
 }
@@ -103,8 +119,10 @@ function createStore(db) {
   const st = {
     insertUser: db.prepare('INSERT INTO users (id, email, name, password_hash, role, created_at) VALUES (@id, @email, @name, @password_hash, @role, @created_at)'),
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
-    insertSession: db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)'),
-    userByToken: db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?'),
+    insertSession: db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'),
+    sessionUser: db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires_at > ?'),
+    deleteSession: db.prepare('DELETE FROM sessions WHERE token = ?'),
+    purgeSessions: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
     listMatches: db.prepare('SELECT * FROM matches ORDER BY created_at'),
     matchById: db.prepare('SELECT * FROM matches WHERE id = ?'),
     ensureMatch: db.prepare('INSERT OR IGNORE INTO matches (id, name, status, created_at) VALUES (?, ?, ?, ?)'),
@@ -112,7 +130,7 @@ function createStore(db) {
     insertBall: db.prepare(`INSERT INTO balls (match_id, seq, innings, over, ball_in_over, legal, batter, bowler, runs, extras, extra_type, wicket, wicket_type, commentary, created_at)
       VALUES (@match_id, @seq, @innings, @over, @ball_in_over, @legal, @batter, @bowler, @runs, @extras, @extra_type, @wicket, @wicket_type, @commentary, @created_at)`),
     ballBySeq: db.prepare('SELECT * FROM balls WHERE match_id = ? AND seq = ?'),
-    ballsSince: db.prepare('SELECT * FROM balls WHERE match_id = ? AND seq > ? ORDER BY seq'),
+    ballsSince: db.prepare('SELECT * FROM balls WHERE match_id = ? AND seq > ? ORDER BY seq LIMIT ?'),
     allBalls: db.prepare('SELECT * FROM balls WHERE match_id = ? ORDER BY seq'),
     inningsBalls: db.prepare('SELECT * FROM balls WHERE match_id = ? AND innings = ? ORDER BY seq'),
     overBalls: db.prepare('SELECT * FROM balls WHERE match_id = ? AND innings = ? AND over = ? ORDER BY seq'),
@@ -133,18 +151,26 @@ function createStore(db) {
     insertChat: db.prepare('INSERT INTO chat (match_id, user_id, name, text, created_at) VALUES (?, ?, ?, ?, ?)'),
     chatRow: db.prepare('SELECT * FROM chat WHERE id = ?'),
     listChat: db.prepare('SELECT * FROM chat WHERE match_id = ? ORDER BY id DESC LIMIT ?'),
+    pushUpsert: db.prepare(`INSERT INTO push_subs (endpoint, match_id, user_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(endpoint) DO UPDATE SET match_id = excluded.match_id, user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth`),
+    pushDelete: db.prepare('DELETE FROM push_subs WHERE endpoint = ?'),
+    pushFor: db.prepare('SELECT endpoint, p256dh, auth FROM push_subs WHERE match_id = ?'),
   };
 
   return {
     db,
     createUser(u) { st.insertUser.run(u); return u; },
     userByEmail: (email) => st.userByEmail.get(email),
-    createSession(userId) {
-      const token = require('crypto').randomBytes(32).toString('hex');
-      st.insertSession.run(token, userId, Date.now());
+    // ttlMs may be negative in tests to create an already-expired session.
+    createSession(userId, ttlMs = SESSION_TTL_MS) {
+      const token = crypto.randomBytes(32).toString('hex');
+      const now = Date.now();
+      st.insertSession.run(token, userId, now, now + ttlMs);
       return token;
     },
-    userByToken: (token) => st.userByToken.get(token),
+    userByToken: (token) => st.sessionUser.get(token, Date.now()),
+    deleteSession: (token) => st.deleteSession.run(token),
+    purgeExpiredSessions: () => st.purgeSessions.run(Date.now()),
 
     listMatches: () => st.listMatches.all(),
     matchById: (id) => st.matchById.get(id),
@@ -163,7 +189,7 @@ function createStore(db) {
         return toBall(st.ballBySeq.get(matchId, seq));
       })();
     },
-    ballsSince: (matchId, since) => st.ballsSince.all(matchId, since).map(toBall),
+    ballsSince: (matchId, since, limit = 100000) => st.ballsSince.all(matchId, since, limit).map(toBall),
     allBalls: (matchId) => st.allBalls.all(matchId).map(toBall),
     inningsBalls: (matchId, innings) => st.inningsBalls.all(matchId, innings).map(toBall),
     overBalls: (matchId, innings, over) => st.overBalls.all(matchId, innings, over).map(toBall),
@@ -191,6 +217,11 @@ function createStore(db) {
       return toChat(st.chatRow.get(info.lastInsertRowid));
     },
     listChat: (matchId, limit) => st.listChat.all(matchId, limit).reverse().map(toChat),
+
+    pushUpsert: ({ endpoint, matchId, userId, p256dh, auth }) =>
+      st.pushUpsert.run(endpoint, matchId, userId, p256dh, auth, Date.now()),
+    pushDelete: (endpoint) => st.pushDelete.run(endpoint),
+    pushFor: (matchId) => st.pushFor.all(matchId),
   };
 }
 
@@ -198,4 +229,4 @@ function seed(store) {
   store.ensureMatch('demo', 'Mumbai Mavericks vs Chennai Chargers');
 }
 
-module.exports = { openDb, createStore, seed, toBall };
+module.exports = { openDb, createStore, seed, toBall, SESSION_TTL_MS };

@@ -1,6 +1,8 @@
 'use strict';
 const { WebSocketServer } = require('ws');
 
+const PAGE = 500;
+
 function attachWebSocket(server, { store, hub }) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
 
@@ -25,9 +27,16 @@ function attachWebSocket(server, { store, hub }) {
     ws.on('pong', () => { ws.isAlive = true; });
     ws.on('error', () => {});
 
-    // Replay and subscribe in one synchronous block. Node is single-threaded and the
-    // SQLite read is synchronous, so no live ball can be broadcast between the replay and the join.
-    const missed = store.ballsSince(matchId, since);
+    // Replay and join run in one synchronous block. SQLite reads are synchronous and Node runs one
+    // task at a time, so no live ball can slip in between the last replayed page and the join.
+    const missed = [];
+    let cursor = since;
+    for (;;) {
+      const page = store.ballsSince(matchId, cursor, PAGE);
+      missed.push(...page);
+      if (page.length < PAGE) break;
+      cursor = page[page.length - 1].seq;
+    }
     const last = store.lastBall(matchId);
     ws.send(JSON.stringify({
       type: 'hello', matchId, since, replay: missed.length, lastSeq: last ? last.seq : 0,
